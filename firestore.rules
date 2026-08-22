@@ -1,0 +1,75 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helper functions ───────────────────────────────────────────────────
+    function isSignedIn()  { return request.auth != null; }
+    function isOwner(uid)  { return request.auth.uid == uid; }
+    function getRole()     {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+    function isAdmin()     { return isSignedIn() && getRole() == 'Admin'; }
+    function isPharmacy()  { return isSignedIn() && getRole() == 'Pharmacy'; }
+    function isConsumer()  { return isSignedIn() && getRole() == 'Consumer'; }
+
+    // ── Users ──────────────────────────────────────────────────────────────
+    match /users/{uid} {
+      allow read:   if isSignedIn() && (isOwner(uid) || isAdmin());
+      allow create: if isSignedIn() && isOwner(uid);
+      allow update: if isSignedIn() && (isOwner(uid) || isAdmin());
+      allow delete: if isAdmin();
+    }
+
+    // ── Medicines ──────────────────────────────────────────────────────────
+    match /medicines/{medicineId} {
+      allow read:   if true;                           // public
+      allow create: if isAdmin() || isPharmacy();
+      allow update: if isAdmin() || isPharmacy();
+      allow delete: if isAdmin();
+    }
+
+    // ── Categories ─────────────────────────────────────────────────────────
+    match /categories/{catId} {
+      allow read:   if true;                           // public
+      allow write:  if isAdmin();
+    }
+
+    // ── Pharmacies ─────────────────────────────────────────────────────────
+    match /pharmacies/{pharmacyId} {
+      allow read:   if true;                           // public
+      allow create: if isAdmin();
+      allow update: if isAdmin() || (isPharmacy() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.pharmacyId == pharmacyId);
+      allow delete: if isAdmin();
+    }
+
+    // ── Pharmacy Requests ──────────────────────────────────────────────────
+    match /pharmacyRequests/{reqId} {
+      allow read:   if isAdmin() || (isSignedIn() &&
+        resource.data.email == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email);
+      allow create: if true;                           // anyone can submit a request
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ── App Config (setup tracking) ────────────────────────────────────────
+    match /_config/{docId} {
+      allow read:  if true;          // anyone can check if setup is done
+      allow write: if true;          // allow first-time setup write
+    }
+
+    // ── Orders ─────────────────────────────────────────────────────────────
+    match /orders/{orderId} {
+      allow read:   if isSignedIn() && (
+        isAdmin() ||
+        resource.data.consumerId == request.auth.uid ||
+        (isPharmacy() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.pharmacyId == resource.data.pharmacyId)
+      );
+      allow create: if isConsumer();
+      allow update: if isAdmin() ||
+        (isPharmacy() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.pharmacyId == resource.data.pharmacyId) ||
+        (isConsumer() && resource.data.consumerId == request.auth.uid && resource.data.status == 'Pending');
+      allow delete: if isAdmin();
+    }
+  }
+}
